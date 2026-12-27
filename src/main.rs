@@ -1,4 +1,7 @@
 mod api;
 mod utils;
 
-fn main() {}
+fn main() {
+    let mut memory = api::memory::MemInfo::new();
+    memory.update();
+}
