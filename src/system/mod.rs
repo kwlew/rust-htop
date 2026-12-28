@@ -1,4 +1,5 @@
 pub mod cpu;
+pub mod disk;
 pub mod fan;
 pub mod gpu;
 pub mod memory;
@@ -6,8 +7,11 @@ pub mod memory;
 use sysinfo::{Components, System};
 
 use cpu::CpuInfo;
+use disk::DiskInfo;
 use gpu::GpuInfo;
 use memory::MemInfo;
+
+use crate::system::disk::StorageInfo;
 
 pub struct SystemMonitor {
     system: System,
@@ -16,6 +20,7 @@ pub struct SystemMonitor {
     pub cpu: CpuInfo,
     pub gpu: Option<GpuInfo>,
     pub memory: MemInfo,
+    pub storage: StorageInfo,
 }
 
 impl SystemMonitor {
@@ -33,12 +38,15 @@ impl SystemMonitor {
         let mut memory = MemInfo::default();
         memory.update(&system);
 
+        let storage = StorageInfo::new()?;
+
         Ok(Self {
             system,
             components,
-            cpu: cpu,
-            gpu: gpu,
-            memory: memory,
+            cpu,
+            gpu,
+            memory,
+            storage,
         })
     }
 
@@ -49,6 +57,8 @@ impl SystemMonitor {
 
         self.cpu.update(&self.system, &self.components);
         self.memory.update(&self.system);
+
+        self.storage.update();
 
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.update() {
