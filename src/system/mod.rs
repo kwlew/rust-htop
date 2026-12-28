@@ -1,15 +1,18 @@
 pub mod cpu;
 pub mod fan;
+pub mod gpu;
 pub mod memory;
 
 use sysinfo::System;
 
 use cpu::CpuInfo;
+use gpu::GpuInfo;
 use memory::MemInfo;
 
 pub struct SystemMonitor {
     system: System,
     pub cpu: CpuInfo,
+    pub gpu: Option<GpuInfo>,
     pub memory: MemInfo,
 }
 
@@ -21,12 +24,16 @@ impl SystemMonitor {
         system.refresh_memory();
 
         let cpu = CpuInfo::new(&system);
+
+        let gpu = GpuInfo::new(0).ok();
+
         let mut memory = MemInfo::default();
         memory.update(&system);
 
         Ok(Self {
             system,
             cpu: cpu,
+            gpu: gpu,
             memory: memory,
         })
     }
@@ -37,5 +44,11 @@ impl SystemMonitor {
 
         self.cpu.update(&self.system);
         self.memory.update(&self.system);
+
+        if let Some(gpu) = &mut self.gpu {
+            if let Err(error) = gpu.update() {
+                eprintln!("Failed to update GPU info: {:?}", error);
+            }
+        }
     }
 }

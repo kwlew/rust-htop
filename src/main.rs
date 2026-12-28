@@ -33,5 +33,21 @@ fn main() -> Result<(), sysinfo::Error> {
         println!("Physical cores: {:?}", monitor.cpu.cores);
         println!("Logical CPUs: {}", monitor.cpu.threads);
         println!("Per-thread: {:?}", monitor.cpu.thread_usage);
+
+        if let Some(gpu) = &monitor.gpu {
+            println!("GPU: {}", gpu.name());
+            if let Some(usage) = gpu.usage() {
+                println!("GPU Usage: {}%", usage);
+            }
+            if let Some(temp) = gpu.temperature() {
+                println!("GPU Temperature: {}°C", temp);
+            }
+            if let Some(power) = gpu.power_usage() {
+                println!("GPU Power Usage: {:.2} W", power);
+            }
+            if let Some(gpu) = &monitor.gpu {
+                println!("GPU Temperature: {}°C", gpu.temperature().unwrap());
+            }
+        }
     }
 }
