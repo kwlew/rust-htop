@@ -20,19 +20,21 @@ fn main() -> Result<(), sysinfo::Error> {
 
         println!(
             "RAM: {:.2} / {:.2} GiB",
-            utils::units::to_gigabites(monitor.memory.used_memory()),
-            utils::units::to_gigabites(monitor.memory.total_memory),
+            utils::units::to_gigabits(monitor.memory.used_memory()),
+            utils::units::to_gigabits(monitor.memory.total_memory),
         );
 
         println!(
             "Swap: {:.2} / {:.2} GiB",
-            utils::units::to_gigabites(monitor.memory.used_swap()),
-            utils::units::to_gigabites(monitor.memory.total_swap_memory),
+            utils::units::to_gigabits(monitor.memory.used_swap()),
+            utils::units::to_gigabits(monitor.memory.total_swap_memory),
         );
 
         println!("Physical cores: {:?}", monitor.cpu.cores);
         println!("Logical CPUs: {}", monitor.cpu.threads);
         println!("Per-thread: {:?}", monitor.cpu.thread_usage);
+
+        println!("CPU Temperature: {}°C", monitor.cpu.temperature.unwrap());
 
         if let Some(gpu) = &monitor.gpu {
             println!("GPU: {}", gpu.name());
