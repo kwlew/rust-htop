@@ -3,23 +3,26 @@ pub mod disk;
 pub mod fan;
 pub mod gpu;
 pub mod memory;
+pub mod network;
 
 use sysinfo::{Components, System};
 
 use cpu::CpuInfo;
-use disk::DiskInfo;
+use disk::StorageInfo;
+use fan::FanInfo;
 use gpu::GpuInfo;
 use memory::MemInfo;
-
-use crate::system::disk::StorageInfo;
+use network::NetworkInfo;
 
 pub struct SystemMonitor {
     system: System,
     components: Components,
 
     pub cpu: CpuInfo,
+    pub fan: Option<FanInfo>,
     pub gpu: Option<GpuInfo>,
     pub memory: MemInfo,
+    pub network: NetworkInfo,
     pub storage: StorageInfo,
 }
 
@@ -33,10 +36,14 @@ impl SystemMonitor {
 
         let cpu = CpuInfo::new(&system);
 
+        let fan = FanInfo::new().ok();
+
         let gpu = GpuInfo::new(0).ok();
 
         let mut memory = MemInfo::default();
         memory.update(&system);
+
+        let network = NetworkInfo::new()?;
 
         let storage = StorageInfo::new()?;
 
@@ -44,8 +51,10 @@ impl SystemMonitor {
             system,
             components,
             cpu,
+            fan,
             gpu,
             memory,
+            network,
             storage,
         })
     }
@@ -58,7 +67,12 @@ impl SystemMonitor {
         self.cpu.update(&self.system, &self.components);
         self.memory.update(&self.system);
 
+        self.network.update();
         self.storage.update();
+
+        if let Some(fan) = &mut self.fan {
+            fan.update();
+        }
 
         if let Some(gpu) = &mut self.gpu {
             if let Err(error) = gpu.update() {

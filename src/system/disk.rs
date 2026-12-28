@@ -1,10 +1,13 @@
 use std::{
     collections::HashSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    fs,
     path::{Path, PathBuf},
 };
 
-use sysinfo::{Disk, DiskKind, DiskUsage, Disks};
+use sysinfo::{DiskKind, DiskUsage, Disks};
+
+const SYS_BLOCK: &str = "/sys/class/block";
 
 #[derive(Debug)]
 pub struct DiskInfo {
@@ -14,6 +17,8 @@ pub struct DiskInfo {
     pub filesystem: OsString,
     pub total_space: u64,
     pub available_space: u64,
+    /// Drive temperature in °C, if the kernel exposes a sensor for it.
+    pub temperature: Option<f32>,
 
     pub io: Option<DiskUsage>,
 }
@@ -73,10 +78,58 @@ impl StorageInfo {
                 filesystem: disk.file_system().to_os_string(),
                 total_space: disk.total_space(),
                 available_space: disk.available_space(),
+                temperature: disk_temperature(disk.name()),
                 io: sampled_before.then(|| disk.usage()),
             })
         }
 
         disks
     }
+}
+
+fn disk_temperature(name: &OsStr) -> Option<f32> {
+    // Resolves symlinks such as /dev/mapper/vg-root -> /dev/dm-0.
+    let device = fs::canonicalize(name).ok()?;
+    if !device.starts_with("/dev") {
+        return None;
+    }
+
+    block_temperature(&Path::new(SYS_BLOCK).join(device.file_name()?))
+}
+
+/// Finds the physical drive(s) behind a block device and reads their sensor.
+/// LVM, LUKS and RAID devices report the hottest drive they are built on.
+fn block_temperature(block: &Path) -> Option<f32> {
+    let block = fs::canonicalize(block).ok()?;
+
+    if block.join("partition").exists() {
+        return block_temperature(block.parent()?);
+    }
+
+    if let Ok(slaves) = fs::read_dir(block.join("slaves")) {
+        let hottest = slaves
+            .flatten()
+            .filter_map(|slave| block_temperature(&slave.path()))
+            .reduce(f32::max);
+        if hottest.is_some() {
+            return hottest;
+        }
+    }
+
+    // NVMe puts hwmonN directly in the device directory, while SATA drives
+    // (drivetemp module) nest it in a hwmon/ subdirectory.
+    let device = block.join("device");
+    hwmon_temperature(&device).or_else(|| hwmon_temperature(&device.join("hwmon")))
+}
+
+fn hwmon_temperature(dir: &Path) -> Option<f32> {
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("hwmon"))
+        .find_map(|entry| {
+            let raw = fs::read_to_string(entry.path().join("temp1_input")).ok()?;
+            let millidegrees: f32 = raw.trim().parse().ok()?;
+            Some(millidegrees / 1000.0)
+        })
 }
