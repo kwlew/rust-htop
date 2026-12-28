@@ -1,4 +1,4 @@
-use crate::system::parser::{self, read};
+use crate::utils::parser::{self, read};
 
 /// Memory struct for memory module
 pub struct MemInfo {

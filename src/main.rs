@@ -1,11 +1,11 @@
 use std::{thread, time::Duration};
 
-mod api;
 mod system;
+mod utils;
 
 fn main() {
-    let mut memory = api::memory::MemInfo::new();
-    let mut cpu = api::cpu::CpuInfo::new();
+    let mut memory = system::memory::MemInfo::new();
+    let mut cpu = system::cpu::CpuInfo::new();
 
     loop {
         cpu.update();
