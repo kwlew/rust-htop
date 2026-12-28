@@ -1,36 +1,26 @@
-use crate::utils::parser::{self, read};
+use sysinfo::System;
 
-/// Memory struct for memory module
+#[derive(Debug, Default)]
 pub struct MemInfo {
-    data: String,
-    total_memory: u64,
-    available_memory: u64,
-    total_swap_memory: u64,
-    free_swap_memory: u64,
+    pub total_memory: u64,
+    pub available_memory: u64,
+    pub total_swap_memory: u64,
+    pub free_swap_memory: u64,
 }
 
 impl MemInfo {
-    pub fn new() -> Self {
-        let mut memory = Self {
-            data: read("/proc/meminfo"),
-            total_memory: 0,
-            available_memory: 0,
-            total_swap_memory: 0,
-            free_swap_memory: 0,
-        };
-        memory.update();
-        memory
+    pub fn update(&mut self, system: &System) {
+        self.total_memory = system.total_memory();
+        self.available_memory = system.available_memory();
+        self.total_swap_memory = system.total_swap();
+        self.free_swap_memory = system.free_swap();
     }
 
-    pub fn update(&mut self) {
-        self.data = parser::read("/proc/meminfo");
-        self.total_memory = self.update_value("MemInfo");
-        self.available_memory = self.update_value("MemAvailable");
-        self.total_swap_memory = self.update_value("SwapTotal");
-        self.free_swap_memory = self.update_value("SwapFree");
+    pub fn used_memory(&self) -> u64 {
+        self.total_memory - self.available_memory
     }
 
-    fn update_value(&self, key: &str) -> u64 {
-        parser::parse_key_int(String::from(key), &self.data)
+    pub fn used_swap(&self) -> u64 {
+        self.total_swap_memory - self.free_swap_memory
     }
 }
