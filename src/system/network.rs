@@ -1,7 +1,8 @@
-use std::ffi::OsString;
+use std::{ffi::OsString, path::Path};
 
 use sysinfo::{InterfaceOperationalState, IpNetwork, Networks};
 
+const SYS_NET: &str = "/sys/class/net";
 const LOOPBACK: &str = "lo";
 
 #[derive(Debug)]
@@ -10,6 +11,9 @@ pub struct InterfaceInfo {
     /// Virtual interfaces such as VPN tunnels often report `Unknown` while working.
     pub state: InterfaceOperationalState,
     pub addresses: Vec<IpNetwork>,
+    /// Backed by a device, unlike tunnels and bridges, whose traffic is
+    /// counted again on the physical interface that carries it.
+    pub physical: bool,
 
     /// Bytes received since the previous update.
     pub received: u64,
@@ -21,7 +25,7 @@ pub struct InterfaceInfo {
 
 pub struct NetworkInfo {
     source: Networks,
-    /// Every interface except loopback, sorted by name.
+    /// Every interface except loopback, physical ones first, then by name.
     pub interfaces: Vec<InterfaceInfo>,
 }
 
@@ -38,6 +42,18 @@ impl NetworkInfo {
         self.interfaces = Self::snapshot(&self.source);
     }
 
+    /// Bytes received and transmitted since the previous update, without
+    /// counting tunnelled traffic twice.
+    pub fn traffic(&self) -> (u64, u64) {
+        let any_physical = self.interfaces.iter().any(|i| i.physical);
+        self.interfaces
+            .iter()
+            .filter(|i| i.physical || !any_physical)
+            .fold((0, 0), |(received, transmitted), i| {
+                (received + i.received, transmitted + i.transmitted)
+            })
+    }
+
     fn snapshot(source: &Networks) -> Vec<InterfaceInfo> {
         let mut interfaces: Vec<_> = source
             .iter()
@@ -46,6 +62,7 @@ impl NetworkInfo {
                 name: name.clone(),
                 state: data.operational_state(),
                 addresses: data.ip_networks().to_vec(),
+                physical: Path::new(SYS_NET).join(name).join("device").exists(),
                 received: data.received(),
                 transmitted: data.transmitted(),
                 total_received: data.total_received(),
@@ -54,7 +71,11 @@ impl NetworkInfo {
             .collect();
 
         // sysinfo stores interfaces in a HashMap, so their order is random.
-        interfaces.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        interfaces.sort_unstable_by(|a, b| {
+            b.physical
+                .cmp(&a.physical)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         interfaces
     }
 }

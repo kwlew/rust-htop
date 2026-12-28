@@ -8,37 +8,46 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
+    style::{Style, Stylize},
     text::{Line, Span},
-    widgets::{
-        Block, BorderType, Cell, Padding, Paragraph, RenderDirection, Row, Sparkline, SparklineBar,
-        Table,
-    },
+    widgets::{Cell, Paragraph, Row, Table},
 };
+use sysinfo::InterfaceOperationalState;
 
+use super::widgets::{
+    BASE, BLUE, GREEN, Graph, GraphColor, MUTED, ORANGE, PINK, PURPLE, RED, Rgb, TEAL, YELLOW,
+    color, load_color, meter, meter_line, missing, panel,
+};
 use crate::{
-    system::{SystemMonitor, disk::DiskInfo},
-    utils::units::{to_farenheit, to_gigabits, to_megabits},
+    system::{SystemMonitor, disk::DiskInfo, network::InterfaceInfo},
+    utils::units::{format_rate, to_farenheit, to_gigabits},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 /// CPU usage needs two samples, so the first refresh comes early.
 const FIRST_REFRESH: Duration = Duration::from_millis(250);
-const HISTORY: usize = 512;
-
-const ACCENT: Color = Color::Cyan;
-const MUTED: Color = Color::DarkGray;
+const HISTORY: usize = 1024;
 
 /// Below this width the Memory, GPU and Fans panels stack vertically.
 const WIDE: u16 = 80;
 const THREAD_CELL: u16 = 19;
+const CPU_HEIGHT: u16 = 6;
+/// CPU height to preserve before giving the network panel its full size.
+const CPU_COMFORTABLE: u16 = 9;
+/// Panel width from which the network graphs appear next to the table.
+const NETWORK_GRAPHS: u16 = 96;
+const MAX_INTERFACES: usize = 4;
+/// Keeps the graph flat when there is only background traffic.
+const MIN_NETWORK_SCALE: f64 = 100.0 * 1024.0;
 
 pub struct UI {
     monitor: SystemMonitor,
     /// CPU usage samples, newest first.
-    cpu_history: VecDeque<f32>,
+    cpu_history: VecDeque<f64>,
+    /// Bytes received and transmitted per second, newest first.
+    network_history: VecDeque<(f64, f64)>,
     last_update: Instant,
-    /// Time covered by the current disk I/O counters.
+    /// Time covered by the current disk and network counters.
     sample_time: Duration,
     paused: bool,
     fahrenheit: bool,
@@ -50,6 +59,7 @@ impl UI {
         Self {
             monitor,
             cpu_history: VecDeque::with_capacity(HISTORY),
+            network_history: VecDeque::with_capacity(HISTORY),
             last_update: Instant::now(),
             sample_time: REFRESH,
             paused: false,
@@ -112,7 +122,12 @@ impl UI {
 
         self.cpu_history.truncate(HISTORY - 1);
         self.cpu_history
-            .push_front(self.monitor.cpu.usage.unwrap_or(0.0));
+            .push_front(self.monitor.cpu.usage.unwrap_or(0.0).into());
+
+        let (received, transmitted) = self.monitor.network.traffic();
+        self.network_history.truncate(HISTORY - 1);
+        self.network_history
+            .push_front((self.per_second(received), self.per_second(transmitted)));
     }
 
     fn draw(&self, frame: &mut Frame) {
@@ -134,13 +149,25 @@ impl UI {
             panels.iter().map(|&(_, height)| height).sum()
         };
 
-        let [header, cpu, middle, storage] = Layout::vertical([
+        // On short terminals the network panel shrinks to a single line.
+        let area = frame.area();
+        let interfaces = self.monitor.network.interfaces.len().min(MAX_INTERFACES) as u16;
+        let full_network = (interfaces + 3).max(6);
+        let network_height =
+            if 1 + CPU_COMFORTABLE + panels_height + full_network + disks + 3 <= area.height {
+                full_network
+            } else {
+                3
+            };
+
+        let [header, cpu, middle, network, storage] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Min(6),
+            Constraint::Min(CPU_HEIGHT),
             Constraint::Length(panels_height),
+            Constraint::Length(network_height),
             Constraint::Length(disks + 3),
         ])
-        .areas(frame.area());
+        .areas(area);
 
         self.draw_header(frame, header);
         self.draw_cpu(frame, cpu);
@@ -159,23 +186,27 @@ impl UI {
             }
         }
 
+        self.draw_network(frame, network);
         self.draw_disks(frame, storage);
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect) {
-        let mut title = vec![" rust-htop".fg(ACCENT).bold()];
+        let badge = |text: &'static str, bg| text.fg(color(BASE)).bg(color(bg)).bold();
+        let mut title = vec![badge(" rust-htop ", BLUE)];
         if self.paused {
-            title.push("  PAUSED".yellow().bold());
+            title.push(" ".into());
+            title.push(badge(" PAUSED ", YELLOW));
         }
 
         let unit = if self.fahrenheit { "°C" } else { "°F" };
         let pause = if self.paused { "resume" } else { "pause" };
+        let key = |name: &'static str| name.fg(color(BLUE)).bold();
         let keys = Line::from(vec![
-            "space".bold(),
+            key("space"),
             format!(" {pause}  ").fg(MUTED),
-            "f".bold(),
+            key("f"),
             format!(" {unit}  ").fg(MUTED),
-            "q".bold(),
+            key("q"),
             " quit ".fg(MUTED),
         ]);
 
@@ -202,7 +233,7 @@ impl UI {
             None => format!(" {} threads ", cpu.threads),
         };
 
-        let block = panel("CPU")
+        let block = panel("CPU", BLUE)
             .title(Line::from(summary))
             .title(Line::from(count.fg(MUTED)).right_aligned());
         let mut inner = block.inner(area);
@@ -236,15 +267,12 @@ impl UI {
                 .spacing(if grid_width < inner.width { 1 } else { 0 })
                 .areas(inner);
 
-        let bars = self.cpu_history.iter().map(|&usage| {
-            SparklineBar::from(usage.round() as u64)
-                .style(Style::new().fg(load_color(usage.into())))
-        });
         frame.render_widget(
-            Sparkline::default()
-                .data(bars)
-                .max(100)
-                .direction(RenderDirection::RightToLeft),
+            Graph {
+                samples: self.cpu_history.iter().copied(),
+                max: 100.0,
+                color: GraphColor::Load,
+            },
             history,
         );
 
@@ -260,14 +288,14 @@ impl UI {
 
             let mut line = vec![format!("{index:>3} ").fg(MUTED)];
             line.extend(meter(usage.into(), 9));
-            line.push(format!(" {usage:>3.0}%").into());
+            line.push(format!(" {usage:>3.0}%").fg(load_color(usage.into())));
             frame.render_widget(Line::from(line), cell);
         }
     }
 
     fn draw_memory(&self, frame: &mut Frame, area: Rect) {
         let memory = &self.monitor.memory;
-        let block = panel("Memory");
+        let block = panel("Memory", PURPLE);
         let width = block.inner(area).width;
 
         let mut lines = Vec::new();
@@ -297,7 +325,7 @@ impl UI {
         let Some(gpu) = &self.monitor.gpu else {
             return;
         };
-        let block = panel("GPU").title(Line::from(format!(" {} ", gpu.name()).fg(MUTED)));
+        let block = panel("GPU", GREEN).title(Line::from(format!(" {} ", gpu.name()).fg(MUTED)));
         let width = block.inner(area).width;
 
         let load = match gpu.usage() {
@@ -334,13 +362,13 @@ impl UI {
                 Cell::from(rpm.right_aligned()),
             ])
         });
-        let table =
-            Table::new(rows, [Constraint::Fill(1), Constraint::Length(9)]).block(panel("Fans"));
+        let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(9)])
+            .block(panel("Fans", TEAL));
         frame.render_widget(table, area);
     }
 
     fn draw_disks(&self, frame: &mut Frame, area: Rect) {
-        let block = panel("Disks");
+        let block = panel("Disks", ORANGE);
         let width = block.inner(area).width;
 
         // Columns in display order, with the panel width each one needs to appear.
@@ -399,10 +427,8 @@ impl UI {
             .temperature
             .map_or_else(missing, |temp| self.temperature(temp.into()));
         let rate = |bytes: Option<u64>| {
-            let span = bytes.map_or_else(missing, |bytes| {
-                let per_second = to_megabits(bytes) / self.sample_time.as_secs_f64();
-                format!("{per_second:.1} MiB/s").into()
-            });
+            let span =
+                bytes.map_or_else(missing, |bytes| format_rate(self.per_second(bytes)).into());
             Line::from(span).right_aligned()
         };
 
@@ -419,6 +445,114 @@ impl UI {
         ]
     }
 
+    fn draw_network(&self, frame: &mut Frame, area: Rect) {
+        let interfaces = &self.monitor.network.interfaces;
+        let (down, up) = self.network_history.front().copied().unwrap_or_default();
+        let rates = Line::from(vec![
+            format!("↓ {}", format_rate(down)).fg(color(TEAL)).bold(),
+            "  ".into(),
+            format!("↑ {}", format_rate(up)).fg(color(PINK)).bold(),
+        ]);
+
+        let mut block = panel("Network", PINK);
+        let inner = block.inner(area);
+        if inner.height < 2 {
+            frame.render_widget(Paragraph::new(rates).block(block), area);
+            return;
+        }
+
+        let graphs = inner.width >= NETWORK_GRAPHS;
+        if !graphs {
+            let mut title = rates;
+            title.spans.insert(0, " ".into());
+            title.spans.push(" ".into());
+            block = block.title(title.right_aligned());
+        }
+        let shown = interfaces.len().min(inner.height as usize - 1);
+        if shown < interfaces.len() {
+            let hidden = format!(" +{} more ", interfaces.len() - shown);
+            block = block.title_bottom(Line::from(hidden.fg(MUTED)));
+        }
+        frame.render_widget(block, area);
+
+        let table_area = if graphs {
+            let [table, download, upload] = Layout::horizontal([
+                Constraint::Fill(2),
+                Constraint::Fill(1),
+                Constraint::Fill(1),
+            ])
+            .spacing(3)
+            .areas(inner);
+            let received = self.network_history.iter().map(|&(down, _)| down);
+            let transmitted = self.network_history.iter().map(|&(_, up)| up);
+            draw_traffic(frame, download, "↓", TEAL, received);
+            draw_traffic(frame, upload, "↑", PINK, transmitted);
+            table
+        } else {
+            inner
+        };
+
+        let header = Row::new([
+            Line::from("Interface"),
+            Line::from("Address"),
+            Line::from("Down").right_aligned(),
+            Line::from("Up").right_aligned(),
+        ])
+        .style(Style::new().fg(MUTED));
+        let rows = interfaces[..shown]
+            .iter()
+            .map(|interface| Row::new(self.interface_cells(interface)));
+        let table = Table::new(
+            rows,
+            [
+                Constraint::Length(17),
+                Constraint::Fill(1),
+                Constraint::Length(11),
+                Constraint::Length(11),
+            ],
+        )
+        .header(header);
+        frame.render_widget(table, table_area);
+    }
+
+    fn interface_cells(&self, interface: &InterfaceInfo) -> [Line<'static>; 4] {
+        let online = match interface.state {
+            InterfaceOperationalState::Up => true,
+            InterfaceOperationalState::Unknown => !interface.addresses.is_empty(),
+            _ => false,
+        };
+        let dot = if online {
+            "● ".fg(color(GREEN))
+        } else {
+            "○ ".fg(MUTED)
+        };
+
+        // IPv4 is shorter and usually the one people look for.
+        let address = interface
+            .addresses
+            .iter()
+            .find(|network| network.addr.is_ipv4())
+            .or(interface.addresses.first())
+            .map_or_else(|| "-".fg(MUTED), |network| network.addr.to_string().into());
+
+        let rate = |bytes: u64, accent| {
+            let text = format_rate(self.per_second(bytes));
+            let style = if bytes == 0 { MUTED } else { color(accent) };
+            Line::from(text.fg(style)).right_aligned()
+        };
+
+        [
+            Line::from(vec![dot, interface.name.display().to_string().into()]),
+            Line::from(address),
+            rate(interface.received, TEAL),
+            rate(interface.transmitted, PINK),
+        ]
+    }
+
+    fn per_second(&self, bytes: u64) -> f64 {
+        bytes as f64 / self.sample_time.as_secs_f64()
+    }
+
     fn fan_count(&self) -> u16 {
         self.monitor
             .fan
@@ -428,18 +562,47 @@ impl UI {
 
     /// Formats a temperature in the selected unit, colored by how hot it is.
     fn temperature(&self, celsius: f64) -> Span<'static> {
-        let color = match celsius {
-            t if t >= 85.0 => Color::Red,
-            t if t >= 70.0 => Color::Yellow,
-            _ => Color::Green,
+        let level = match celsius {
+            t if t >= 85.0 => RED,
+            t if t >= 70.0 => YELLOW,
+            _ => GREEN,
         };
         let text = if self.fahrenheit {
             format!("{:.0}°F", to_farenheit(celsius))
         } else {
             format!("{celsius:.0}°C")
         };
-        text.fg(color)
+        text.fg(color(level))
     }
+}
+
+/// Draws the current rate and the peak on screen above a graph scaled to that peak.
+fn draw_traffic(
+    frame: &mut Frame,
+    area: Rect,
+    arrow: &str,
+    accent: Rgb,
+    samples: impl Iterator<Item = f64> + Clone,
+) {
+    let [label, graph] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+    let current = samples.clone().next().unwrap_or(0.0);
+    let peak = samples
+        .clone()
+        .take(graph.width as usize * 2)
+        .fold(0.0, f64::max);
+
+    let rate = format!("{arrow} {}", format_rate(current));
+    frame.render_widget(Line::from(rate.fg(color(accent)).bold()), label);
+    let peak_label = format!("peak {}", format_rate(peak));
+    frame.render_widget(Line::from(peak_label.fg(MUTED)).right_aligned(), label);
+    frame.render_widget(
+        Graph {
+            samples,
+            max: peak.max(MIN_NETWORK_SCALE),
+            color: GraphColor::Accent(accent),
+        },
+        graph,
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -447,40 +610,4 @@ enum Panel {
     Memory,
     Gpu,
     Fans,
-}
-
-fn panel(title: &str) -> Block<'_> {
-    Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(MUTED))
-        .padding(Padding::horizontal(1))
-        .title(Line::from(format!(" {title} ").fg(ACCENT).bold()))
-}
-
-fn missing() -> Span<'static> {
-    "N/A".fg(MUTED)
-}
-
-fn load_color(percent: f64) -> Color {
-    match percent {
-        p if p >= 85.0 => Color::Red,
-        p if p >= 60.0 => Color::Yellow,
-        _ => Color::Green,
-    }
-}
-
-fn meter(percent: f64, width: usize) -> Vec<Span<'static>> {
-    let filled = (percent.clamp(0.0, 100.0) / 100.0 * width as f64).round() as usize;
-    vec![
-        "━".repeat(filled).fg(load_color(percent)),
-        "━".repeat(width - filled).fg(MUTED),
-    ]
-}
-
-/// A labelled meter that fills `width`: 6 columns of label and 5 of percentage.
-fn meter_line(label: &str, percent: f64, width: u16) -> Line<'static> {
-    let mut spans = vec![format!("{label:<6}").fg(MUTED)];
-    spans.extend(meter(percent, width.saturating_sub(11) as usize));
-    spans.push(format!(" {percent:>3.0}%").into());
-    Line::from(spans)
 }
