@@ -1,7 +1,7 @@
 use std::{thread, time::Duration};
 
 mod api;
-mod utils;
+mod system;
 
 fn main() {
     let mut memory = api::memory::MemInfo::new();

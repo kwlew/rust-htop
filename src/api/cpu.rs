@@ -1,4 +1,4 @@
-use crate::utils::parser::{self, parse_cpu_line};
+use crate::system::parser::{self, parse_cpu_line};
 
 pub struct CpuInfo {
     data: String,
